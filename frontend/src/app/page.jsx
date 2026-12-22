@@ -1,391 +1,515 @@
 'use client';
 
-import React from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import Image from 'next/image';
+import { authAPI } from '@/lib/api';
+import Input from '@/components/ui/Input';
+import Button from '@/components/ui/Button';
+import InlineOtpInput from '@/components/forms/InlineOtpInput';
+
+// Disposable email domain blacklist (client-side check)
+const DISPOSABLE_DOMAINS = new Set([
+  'tempmail.com','temp-mail.org','10minutemail.com','guerrillamail.com',
+  'mailinator.com','trashmail.com','throwaway.email','fakeinbox.com',
+  'sharklasers.com','yopmail.com','yopmail.fr','maildrop.cc',
+  'discard.email','getnada.com','mailcatch.com','spam4.me',
+  'mohmal.com','burner.kiwi','minutemail.com','emailfake.com',
+  'crazymailing.com','armyspy.com','dayrep.com','rhyta.com',
+  'superrito.com','teleworm.us','mailnator.com','spambox.us',
+  'mytrashmail.com','wegwerfmail.de','guerrillamailblock.com',
+  'grr.la','dispostable.com','mailnesia.com','harakirimail.com',
+  'tempail.com','tempmailaddress.com','tmpmail.net','tmpmail.org',
+  'mailexpire.com','mailforspam.com','safetymail.info',
+]);
+
+const FAKE_PHONE_PATTERNS = new Set([
+  '0000000000','1111111111','2222222222','3333333333','4444444444',
+  '5555555555','6666666666','7777777777','8888888888','9999999999',
+  '1234567890','0987654321','0123456789','9876543210',
+]);
 
 /**
- * Landing Page — PillSync
- * Design: Stitch project "PillSync" Welcome / Landing Screen
- * Primary Teal #00685f | Clinical Minimalism | Inter + Public Sans
+ * Register Page — PillSync
+ * Design: Stitch screen "Registration - Step 1" (036684dd96a64b4f9e626397481ed04e)
+ * Full-width centered registration form. Email OTP is required, phone OTP is optional.
  */
 
+function RegisterFormContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const [form, setForm] = useState({
+    name: '',
+    email: '',
+    phone: '',
+    password: '',
+    confirmPassword: '',
+    role: 'patient',
+    agree: false,
+  });
+  const [isEmailVerified, setIsEmailVerified] = useState(false);
+  const [isPhoneVerified, setIsPhoneVerified] = useState(false);
+  const [errors, setErrors] = useState({});
+  const [loading, setLoading] = useState(false);
+  const [serverError, setServerError] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
-const FEATURES = [
-  {
-    icon: 'camera_alt',
-    title: 'AI Prescription Scanner',
-    desc: 'Upload any prescription — Tesseract OCR + AI auto-fills your medicine schedule instantly.',
-    color: 'primary',
-  },
-  {
-    icon: 'schedule',
-    title: 'Smart Reminders',
-    desc: 'Push, SMS & WhatsApp reminders. Never miss a dose with morning, noon & night schedules.',
-    color: 'tertiary',
-  },
-  {
-    icon: 'insights',
-    title: 'Adherence Analytics',
-    desc: 'Circular progress dial tracks your adherence. See weekly trends and health insights.',
-    color: 'secondary',
-  },
-  {
-    icon: 'local_pharmacy',
-    title: 'Nearby Pharmacy Finder',
-    desc: 'OpenStreetMap integration finds pharmacies near you when stock runs low.',
-    color: 'primary',
-  },
-  {
-    icon: 'supervisor_account',
-    title: 'Caregiver Dashboard',
-    desc: 'Monitor multiple patients, get missed-dose alerts and communicate directly.',
-    color: 'tertiary',
-  },
-  {
-    icon: 'security',
-    title: 'Secure & Private',
-    desc: 'JWT auth with HttpOnly cookies. Your health data stays private and protected.',
-    color: 'secondary',
-  },
-];
+  useEffect(() => {
+    const roleParam =
+      searchParams?.get('role') ||
+      (typeof window !== 'undefined' ? sessionStorage.getItem('pillsync_selected_role') : null) ||
+      'patient';
+    setForm((prev) => ({ ...prev, role: roleParam }));
+  }, [searchParams]);
 
-const ROLES = [
-  {
-    value: 'patient',
-    icon: 'person',
-    title: 'Patient',
-    desc: 'Manage your medication schedule',
-    color: 'bg-primary/10 text-primary',
-  },
-  {
-    value: 'caregiver',
-    icon: 'favorite',
-    title: 'Caregiver',
-    desc: 'Monitor loved ones\' care',
-    color: 'bg-tertiary/10 text-tertiary',
-  },
-  {
-    value: 'admin',
-    icon: 'shield_person',
-    title: 'Admin',
-    desc: 'Manage facility operations',
-    color: 'bg-secondary/10 text-secondary',
-  },
-];
+  // Restore verification status from sessionStorage if destinations match
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const savedEmail = sessionStorage.getItem('pillsync_verified_email');
+      if (savedEmail && form.email && savedEmail.toLowerCase().trim() === form.email.toLowerCase().trim()) {
+        setIsEmailVerified(true);
+      }
+      const savedPhone = sessionStorage.getItem('pillsync_verified_phone');
+      if (savedPhone && form.phone && savedPhone.trim() === form.phone.trim()) {
+        setIsPhoneVerified(true);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [form.email, form.phone]);
 
-const STATS = [
-  { value: '50K+', label: 'Active Users', icon: 'group' },
-  { value: '99.9%', label: 'Uptime',      icon: 'health_and_safety' },
-  { value: '98%',   label: 'Adherence',   icon: 'medication' },
-  { value: '24/7',  label: 'Support',     icon: 'support_agent' },
-];
+  const handleChange = (e) => {
+    const { name, value, type, checked } = e.target;
+    let sanitized = type === 'checkbox' ? checked : value;
+    // Phone: strictly 10 numeric digits
+    if (name === 'phone') {
+      const digitsOnly = value.replace(/[^\d]/g, '').slice(0, 10);
+      sanitized = digitsOnly;
+      // If phone value changed, reset verification
+      if (sanitized !== form.phone && isPhoneVerified) {
+        setIsPhoneVerified(false);
+        if (typeof window !== 'undefined') {
+          try { sessionStorage.removeItem('pillsync_verified_phone'); } catch {}
+        }
+      }
+    }
+    if (name === 'email') {
+      // If email value changed, reset verification
+      if (sanitized !== form.email && isEmailVerified) {
+        setIsEmailVerified(false);
+        if (typeof window !== 'undefined') {
+          try { sessionStorage.removeItem('pillsync_verified_email'); } catch {}
+        }
+      }
+    }
+    setForm((prev) => ({ ...prev, [name]: sanitized }));
+    if (errors[name]) setErrors((prev) => ({ ...prev, [name]: '' }));
+    setServerError('');
+  };
 
+  const validate = () => {
+    const errs = {};
+    if (!form.name.trim() || form.name.trim().length < 2)
+      errs.name = 'Full name must be at least 2 characters';
 
+    // Email validation
+    if (!form.email.trim())
+      errs.email = 'Email address is required';
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email))
+      errs.email = 'Please enter a valid email address';
+    else {
+      const domain = form.email.split('@')[1]?.toLowerCase();
+      if (domain && DISPOSABLE_DOMAINS.has(domain))
+        errs.email = 'Temporary/disposable email addresses are not permitted. Please use a real email.';
+      else if (!isEmailVerified)
+        errs.email = 'Please verify your email address using the 6-digit OTP code.';
+    }
 
-export default function LandingPage() {
+    // Phone is optional: check the format only if something is typed
+    if (form.phone.trim()) {
+      const digits = form.phone.replace(/[^\d]/g, '');
+      if (!/^[6-9]\d{9}$/.test(digits))
+        errs.phone = 'Phone number must be a valid 10-digit mobile number starting with 6-9';
+      else if (FAKE_PHONE_PATTERNS.has(digits) || new Set(digits).size === 1)
+        errs.phone = 'This phone number appears invalid. Please enter a real phone number.';
+    }
+
+    // Password validation (same rules as backend)
+    if (!form.password)
+      errs.password = 'Password is required';
+    else if (form.password.length < 8)
+      errs.password = 'Password must be at least 8 characters';
+    else if (!/(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[!@#$%^&*(),.?":{}|<>])/.test(form.password))
+      errs.password = 'Use uppercase, lowercase, number and special character';
+
+    if (!form.confirmPassword)
+      errs.confirmPassword = 'Please confirm your password';
+    else if (form.password !== form.confirmPassword)
+      errs.confirmPassword = 'Passwords do not match';
+
+    if (!form.agree)
+      errs.agree = 'You must accept the terms to continue';
+
+    return errs;
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const errs = validate();
+    if (Object.keys(errs).length) { setErrors(errs); return; }
+
+    if (!isEmailVerified) {
+      setServerError('Please verify your email before creating your account.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      // Derive a clean, valid username from email prefix (at least 3 characters)
+      const emailPrefix = form.email.trim().split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_');
+      const username = emailPrefix.length >= 3 ? emailPrefix.slice(0, 50) : `${emailPrefix}_usr`.slice(0, 50);
+      const cleanRole = (form.role || 'patient').toLowerCase();
+
+      // Only pass fields matching the backend Pydantic schema
+      const payload = {
+        username,
+        full_name: form.name.trim(),
+        email: form.email.trim().toLowerCase(),
+        password: form.password,
+        role: cleanRole,
+        // Send phone only if it was verified
+        phone: isPhoneVerified ? form.phone.trim() : undefined,
+      };
+
+      await authAPI.register(payload);
+      if (typeof window !== 'undefined') {
+        try {
+          sessionStorage.removeItem('pillsync_verified_email');
+          sessionStorage.removeItem('pillsync_verified_phone');
+          sessionStorage.removeItem('pillsync_selected_role');
+        } catch {}
+      }
+      router.push(`/login?registered=1&email=${encodeURIComponent(form.email.trim().toLowerCase())}`);
+    } catch (err) {
+      setServerError(err.message || 'Registration failed. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Password strength indicator
+  const passStrength = (() => {
+    const p = form.password;
+    if (!p) return 0;
+    let score = 0;
+    if (p.length >= 8) score++;
+    if (/[A-Z]/.test(p)) score++;
+    if (/[0-9]/.test(p)) score++;
+    if (/[^A-Za-z0-9]/.test(p)) score++;
+    return score;
+  })();
+  const passStrengthLabel = ['', 'Weak', 'Fair', 'Good', 'Strong'][passStrength];
+  const passStrengthColor = [
+    '',
+    'bg-error',
+    'bg-secondary',
+    'bg-tertiary',
+    'bg-tertiary',
+  ][passStrength];
+
+  const isFormComplete = isEmailVerified;
+
   return (
-    <>
-      {/* ── Navigation ─────────────────────────────────────────────────── */}
-      <nav className="sticky top-0 z-40 w-full bg-surface-container-lowest/80 backdrop-blur-md border-b border-outline-variant/40">
-        <div className="max-w-7xl mx-auto px-gutter flex items-center justify-between h-16">
-          {/* Brand */}
-          <Link href="/" className="flex items-center gap-xs group">
-            <div className="p-xs rounded-lg bg-primary/10 group-hover:bg-primary/20 transition-colors">
-              <span
-                className="material-symbols-outlined text-primary text-[22px]"
-                style={{ fontVariationSettings: "'FILL' 1" }}
-              >
-                medical_services
-              </span>
-            </div>
-            <span className="text-body-sm font-bold text-primary tracking-tight">PillSync</span>
+    <main className="relative min-h-screen flex items-center justify-center p-md py-xl">
+      <div className="w-full max-w-lg">
+        {/* Header */}
+        <div className="text-center mb-section-gap">
+          <Link href="/" className="inline-flex items-center gap-xs mb-md group">
+            <span
+              className="material-symbols-outlined text-primary text-[28px] group-hover:scale-110 transition-transform"
+              style={{ fontVariationSettings: "'FILL' 1" }}
+            >
+              medical_services
+            </span>
+            <span className="text-headline-sm font-bold text-primary">PillSync</span>
           </Link>
-
-          {/* Nav links — desktop */}
-          <div className="hidden md:flex items-center gap-xl text-caption text-on-surface-variant">
-            <Link href="#features" className="hover:text-primary transition-colors">Features</Link>
-            <Link href="#how-it-works" className="hover:text-primary transition-colors">How it works</Link>
-            <Link href="/help" className="hover:text-primary transition-colors">Support</Link>
-          </div>
-
-          {/* CTA Buttons */}
-          <div className="flex items-center gap-xs">
+          <h1 className="text-headline-md font-bold text-on-surface tracking-tight">
+            Create your account
+          </h1>
+          <p className="text-body-sm text-on-surface-variant mt-xs">
+            Already have an account?{' '}
             <Link
               href="/login"
-              className="hidden sm:inline-flex items-center h-9 px-md text-caption font-semibold text-primary hover:bg-primary/8 rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              className="text-primary font-semibold hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
             >
-              Sign In
+              Sign in
             </Link>
-            <Link
-              href="/select-role"
-              className="inline-flex items-center h-9 px-md text-caption font-semibold bg-primary text-on-primary rounded-md hover:bg-primary-container hover:shadow-sm transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1"
-            >
-              Get Started
-              <span className="material-symbols-outlined text-[16px] ml-0.5">arrow_forward</span>
-            </Link>
-          </div>
+          </p>
         </div>
-      </nav>
 
-      <main>
-        {/* ── Hero Section ───────────────────────────────────────────────── */}
-        <section className="relative overflow-hidden">
-          {/* Gradient background */}
-          <div className="absolute inset-0 bg-gradient-to-br from-primary/5 via-surface to-tertiary/5" aria-hidden="true" />
-
-          <div className="relative max-w-7xl mx-auto px-gutter py-xl md:py-[80px] grid grid-cols-1 lg:grid-cols-2 gap-xl items-center">
-            {/* Hero text */}
-            <div className="space-y-lg">
-              <div className="inline-flex items-center gap-xs px-sm py-xs rounded-full bg-primary/10 border border-primary/20">
-                <span className="material-symbols-outlined text-primary text-[16px]" style={{ fontVariationSettings: "'FILL' 1" }}>
-                  auto_awesome
-                </span>
-                <span className="text-label-caps text-primary font-semibold uppercase tracking-wider">
-                  AI-Powered Healthcare
-                </span>
-              </div>
-
-              <h1 className="text-4xl md:text-5xl lg:text-[56px] font-bold text-on-surface leading-[1.1] tracking-tight">
-                Never miss a{' '}
-                <span className="text-primary">medication</span>{' '}
-                again.
-              </h1>
-
-              <p className="text-body-md text-on-surface-variant max-w-lg leading-relaxed">
-                AI-powered medication tracking with prescription OCR, smart reminders, adherence
-                analytics, and caregiver monitoring — all in one platform.
-              </p>
-
-              {/* CTA row */}
-              <div className="flex flex-wrap items-center gap-sm">
-                <Link
-                  href="/select-role"
-                  className="inline-flex items-center gap-xs h-input-target px-xl text-body-sm font-semibold bg-primary text-on-primary rounded-md hover:bg-primary-container hover:shadow-elevated hover:-translate-y-0.5 active:translate-y-0 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
-                >
-                  <span className="material-symbols-outlined text-[20px]">rocket_launch</span>
-                  Start Free Today
-                </Link>
-                <Link
-                  href="/login"
-                  className="inline-flex items-center gap-xs h-input-target px-xl text-body-sm font-semibold text-primary border border-primary/30 rounded-md hover:bg-primary/8 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1"
-                >
-                  Sign In
-                  <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
-                </Link>
-              </div>
+        {/* Card */}
+        <div className="bg-surface-container-lowest rounded-lg shadow-modal border border-outline-variant/30 p-8">
+          {/* Server error */}
+          {serverError && (
+            <div
+              role="alert"
+              className="mb-md p-sm rounded-md bg-error-container/50 border border-error/30 flex items-start gap-xs"
+            >
+              <span className="material-symbols-outlined text-error text-[18px] shrink-0 mt-0.5">error</span>
+              <p className="text-caption text-error">{serverError}</p>
             </div>
+          )}
 
-            {/* Hero — Product Illustration Banner */}
-            <div className="relative flex items-center justify-center">
-              {/* Decorative backdrop blur / glow */}
-              <div className="absolute -inset-4 bg-gradient-to-tr from-primary/20 via-tertiary/15 to-secondary/10 rounded-3xl blur-2xl opacity-70 pointer-events-none" />
+          <form onSubmit={handleSubmit} noValidate>
+            <div className="space-y-md">
+              {/* Role Selection */}
+              <div>
+                <label className="block text-body-sm font-semibold text-on-surface mb-2">
+                  Account Type (Role) *
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { key: 'patient', label: 'Patient', icon: 'person', desc: 'Track medicines' },
+                    { key: 'caregiver', label: 'Caregiver', icon: 'favorite', desc: 'Monitor patients' },
+                    { key: 'admin', label: 'Admin', icon: 'shield_person', desc: 'System ops' },
+                  ].map((r) => {
+                    const isSelected = form.role === r.key;
+                    return (
+                      <button
+                        key={r.key}
+                        type="button"
+                        onClick={() => setForm((prev) => ({ ...prev, role: r.key }))}
+                        className={`p-2.5 rounded-xl border text-center transition-all ${
+                          isSelected
+                            ? 'border-primary bg-primary/10 text-primary shadow-sm ring-1 ring-primary'
+                            : 'border-outline-variant/40 bg-surface-container-low text-on-surface-variant hover:border-outline hover:bg-surface-container'
+                        }`}
+                      >
+                        <span
+                          className={`material-symbols-outlined text-[20px] mx-auto block mb-0.5 ${
+                            isSelected ? 'text-primary' : 'text-on-surface-variant'
+                          }`}
+                          style={{ fontVariationSettings: "'FILL' 1" }}
+                        >
+                          {r.icon}
+                        </span>
+                        <span className="text-caption font-bold block">{r.label}</span>
+                        <span className="text-[10px] opacity-75 hidden sm:block">{r.desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-              {/* Main Image Container */}
-              <div className="relative rounded-2xl overflow-hidden border border-outline-variant/40 bg-surface-container-lowest shadow-modal group">
-                <Image
-                  src="/hero-banner.jpg"
-                  alt="PillSync AI Smart Medicine Tracker Illustration"
-                  width={600}
-                  height={450}
-                  priority
-                  unoptimized
-                  className="w-full h-auto object-cover transform group-hover:scale-[1.02] transition-transform duration-500 ease-out"
+              {/* Full name */}
+              <Input
+                label="Full Name"
+                id="name"
+                name="name"
+                type="text"
+                placeholder="Dr. Ananya Sharma"
+                value={form.name}
+                onChange={handleChange}
+                error={errors.name}
+                required
+                autoComplete="name"
+                leftIcon={<span className="material-symbols-outlined text-[20px]">badge</span>}
+              />
+
+              {/* Email Address with Inline OTP Verification */}
+              <InlineOtpInput
+                label="Email Address"
+                id="email"
+                name="email"
+                type="email"
+                placeholder="you@example.com"
+                value={form.email}
+                onChange={handleChange}
+                error={errors.email}
+                required
+                channel="email"
+                isVerified={isEmailVerified}
+                onVerified={(channel, val) => {
+                  const clean = (val || form.email).toLowerCase().trim();
+                  setIsEmailVerified(true);
+                  if (typeof window !== 'undefined') {
+                    try { sessionStorage.setItem('pillsync_verified_email', clean); } catch {}
+                  }
+                  setErrors((prev) => ({ ...prev, email: '' }));
+                }}
+                onResetVerification={() => {
+                  setIsEmailVerified(false);
+                  if (typeof window !== 'undefined') {
+                    try { sessionStorage.removeItem('pillsync_verified_email'); } catch {}
+                  }
+                }}
+                leftIcon={<span className="material-symbols-outlined text-[20px]">mail</span>}
+              />
+
+              {/* Phone Number (optional) with Inline OTP Verification */}
+              <InlineOtpInput
+                label="Phone Number (Optional)"
+                id="phone"
+                name="phone"
+                type="tel"
+                placeholder="+91 98765 43210"
+                value={form.phone}
+                onChange={handleChange}
+                error={errors.phone}
+                channel="phone"
+                isVerified={isPhoneVerified}
+                onVerified={(channel, val) => {
+                  const clean = (val || form.phone).trim();
+                  setIsPhoneVerified(true);
+                  if (typeof window !== 'undefined') {
+                    try { sessionStorage.setItem('pillsync_verified_phone', clean); } catch {}
+                  }
+                  setErrors((prev) => ({ ...prev, phone: '' }));
+                }}
+                onResetVerification={() => {
+                  setIsPhoneVerified(false);
+                  if (typeof window !== 'undefined') {
+                    try { sessionStorage.removeItem('pillsync_verified_phone'); } catch {}
+                  }
+                }}
+                leftIcon={<span className="material-symbols-outlined text-[20px]">phone</span>}
+                helper="Optional. Number is saved only after OTP verification"
+              />
+
+              {/* Password */}
+              <div>
+                <Input
+                  label="Password"
+                  id="password"
+                  name="password"
+                  type={showPassword ? 'text' : 'password'}
+                  placeholder="Minimum 8 characters"
+                  value={form.password}
+                  onChange={handleChange}
+                  error={errors.password}
+                  required
+                  autoComplete="new-password"
+                  leftIcon={<span className="material-symbols-outlined text-[20px]">lock</span>}
                 />
-
-                {/* Floating micro feature badges */}
-                <div className="absolute top-4 right-4 bg-surface-container-lowest/90 backdrop-blur-md rounded-full shadow-elevated border border-outline-variant/30 px-3 py-1.5 flex items-center gap-1.5 z-10">
-                  <span className="material-symbols-outlined text-primary text-[18px]" style={{ fontVariationSettings: "'FILL' 1" }}>
-                    verified
-                  </span>
-                  <span className="text-caption font-semibold text-on-surface">AI Powered OCR</span>
-                </div>
-
-                <div className="absolute bottom-4 right-4 bg-surface-container-lowest/90 backdrop-blur-md rounded-full shadow-elevated border border-outline-variant/30 px-3 py-1.5 flex items-center gap-1.5 z-10">
-                  <span className="w-2 h-2 rounded-full bg-tertiary animate-pulse" />
-                  <span className="text-caption font-semibold text-tertiary">Smart Scheduling</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* ── Stats ──────────────────────────────────────────────────────── */}
-        <section className="border-y border-outline-variant/40 bg-surface-container-low py-lg">
-          <div className="max-w-7xl mx-auto px-gutter grid grid-cols-2 md:grid-cols-4 gap-lg">
-            {STATS.map(({ value, label, icon }) => (
-              <div key={label} className="flex items-center gap-sm">
-                <div className="w-10 h-10 rounded-full bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                  <span className="material-symbols-outlined text-[20px]">{icon}</span>
-                </div>
-                <div>
-                  <p className="text-headline-sm font-bold text-primary leading-none">{value}</p>
-                  <p className="text-caption text-on-surface-variant mt-0.5">{label}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* ── Features ───────────────────────────────────────────────────── */}
-        <section id="features" className="py-xl md:py-[80px]">
-          <div className="max-w-7xl mx-auto px-gutter">
-            <div className="text-center mb-section-gap">
-              <span className="text-label-caps text-primary uppercase tracking-widest font-semibold">Features</span>
-              <h2 className="text-4xl font-bold text-on-surface mt-xs tracking-tight">
-                Everything you need for medication management
-              </h2>
-              <p className="text-body-md text-on-surface-variant mt-sm max-w-xl mx-auto">
-                From OCR prescription scanning to caregiver dashboards — built for patients,
-                families, and clinics.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-md">
-              {FEATURES.map(({ icon, title, desc, color }) => (
-                <article
-                  key={title}
-                  className="group bg-surface-container-lowest rounded-lg border border-outline-variant/30 p-card-padding shadow-card hover:shadow-elevated hover:-translate-y-1 transition-all duration-300"
-                >
-                  <div
-                    className={[
-                      'w-12 h-12 rounded-xl flex items-center justify-center mb-md',
-                      color === 'primary'   ? 'bg-primary/10 text-primary' :
-                      color === 'tertiary'  ? 'bg-tertiary/10 text-tertiary' :
-                                              'bg-secondary/10 text-secondary',
-                    ].join(' ')}
-                  >
-                    <span className="material-symbols-outlined text-[24px]">{icon}</span>
+                {/* Strength bar */}
+                {form.password && (
+                  <div className="mt-xs flex gap-1 items-center">
+                    {[1, 2, 3, 4].map((i) => (
+                      <div
+                        key={i}
+                        className={[
+                          'h-1 flex-1 rounded-full transition-all duration-300',
+                          i <= passStrength ? passStrengthColor : 'bg-surface-container-high',
+                        ].join(' ')}
+                      />
+                    ))}
+                    <span className={`text-label-caps ml-xs ${
+                      passStrength <= 1 ? 'text-error' :
+                      passStrength === 2 ? 'text-secondary' : 'text-tertiary'
+                    }`}>
+                      {passStrengthLabel}
+                    </span>
                   </div>
-                  <h3 className="text-body-sm font-bold text-on-surface mb-xs">{title}</h3>
-                  <p className="text-caption text-on-surface-variant leading-relaxed">{desc}</p>
-                </article>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {/* ── How it works ───────────────────────────────────────────────── */}
-        <section id="how-it-works" className="py-xl md:py-[80px] bg-surface-container-low border-t border-outline-variant/40">
-          <div className="max-w-4xl mx-auto px-gutter">
-            <div className="text-center mb-section-gap">
-              <span className="text-label-caps text-primary uppercase tracking-widest font-semibold">How it works</span>
-              <h2 className="text-4xl font-bold text-on-surface mt-xs tracking-tight">
-                Get started in 3 steps
-              </h2>
-            </div>
-
-            <div className="relative">
-              {/* Connector line */}
-              <div className="hidden md:block absolute left-1/2 top-8 bottom-8 w-0.5 bg-outline-variant/50 -translate-x-1/2" aria-hidden="true" />
-
-              <div className="space-y-xl">
-                {[
-                  {
-                    step: '01',
-                    icon: 'badge',
-                    title: 'Select Your Role',
-                    desc: 'Choose whether you\'re a Patient, Caregiver, or Admin and create your secure account.',
-                    align: 'left',
-                  },
-                  {
-                    step: '02',
-                    icon: 'camera_alt',
-                    title: 'Scan or Add Medicines',
-                    desc: 'Upload your prescription for AI OCR auto-fill, or add medicines manually with dosage details.',
-                    align: 'right',
-                  },
-                  {
-                    step: '03',
-                    icon: 'notifications_active',
-                    title: 'Stay on Track',
-                    desc: 'Receive smart reminders, log doses, track adherence and get refill alerts automatically.',
-                    align: 'left',
-                  },
-                ].map(({ step, icon, title, desc, align }) => (
-                  <div
-                    key={step}
-                    className={`flex items-center gap-xl ${align === 'right' ? 'flex-row-reverse' : ''}`}
-                  >
-                    <div className={`flex-1 ${align === 'right' ? 'text-right' : ''}`}>
-                      <span className="text-label-caps text-primary font-bold uppercase tracking-widest">{step}</span>
-                      <h3 className="text-headline-sm font-bold text-on-surface mt-xs">{title}</h3>
-                      <p className="text-body-sm text-on-surface-variant mt-xs leading-relaxed">{desc}</p>
-                    </div>
-                    <div className="shrink-0 w-16 h-16 rounded-full bg-primary text-on-primary flex items-center justify-center shadow-elevated z-10">
-                      <span className="material-symbols-outlined text-[28px]">{icon}</span>
-                    </div>
-                    <div className="flex-1 hidden md:block" />
-                  </div>
-                ))}
+                )}
               </div>
-            </div>
-          </div>
-        </section>
 
-        {/* ── CTA Section ─────────────────────────────────────────────────── */}
-        <section className="py-xl md:py-[80px] bg-gradient-to-br from-primary to-primary-container text-on-primary">
-          <div className="max-w-3xl mx-auto px-gutter text-center">
-            <h2 className="text-4xl font-bold tracking-tight mb-md">
-              Ready to take control of your health?
-            </h2>
-            <p className="text-body-md text-on-primary/80 mb-section-gap max-w-xl mx-auto">
-              Join 50,000+ patients and caregivers who trust PillSync for their medication management.
-            </p>
-            <div className="flex flex-wrap gap-sm justify-center">
-              <Link
-                href="/select-role"
-                className="inline-flex items-center gap-xs h-input-target px-xl text-body-sm font-semibold bg-surface-container-lowest text-primary rounded-md hover:shadow-elevated hover:-translate-y-0.5 transition-all focus:outline-none"
-              >
-                <span className="material-symbols-outlined text-[20px]">rocket_launch</span>
-                Get Started Free
-              </Link>
-              <Link
-                href="/login"
-                className="inline-flex items-center gap-xs h-input-target px-xl text-body-sm font-semibold border border-on-primary/30 text-on-primary rounded-md hover:bg-on-primary/10 transition-all focus:outline-none"
-              >
-                Sign In
-              </Link>
-            </div>
-          </div>
-        </section>
-      </main>
+              {/* Confirm password */}
+              <Input
+                label="Confirm Password"
+                id="confirmPassword"
+                name="confirmPassword"
+                type={showPassword ? 'text' : 'password'}
+                placeholder="Repeat password"
+                value={form.confirmPassword}
+                onChange={handleChange}
+                error={errors.confirmPassword}
+                success={
+                  form.confirmPassword && form.password === form.confirmPassword
+                    ? 'Passwords match'
+                    : ''
+                }
+                required
+                autoComplete="new-password"
+                leftIcon={<span className="material-symbols-outlined text-[20px]">lock_reset</span>}
+              />
 
-      {/* ── Footer ─────────────────────────────────────────────────────── */}
-      <footer className="border-t border-outline-variant/40 bg-surface py-xl">
-        <div className="max-w-7xl mx-auto px-gutter">
-          <div className="flex flex-col md:flex-row items-center justify-between gap-md">
-            <div className="flex items-center gap-xs">
-              <span
-                className="material-symbols-outlined text-primary text-[20px]"
-                style={{ fontVariationSettings: "'FILL' 1" }}
+              {/* Show password */}
+              <label className="flex items-center gap-2 text-caption text-on-surface-variant cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showPassword}
+                  onChange={(e) => setShowPassword(e.target.checked)}
+                  className="w-4 h-4 cursor-pointer"
+                />
+                Show password
+              </label>
+
+              {/* Terms */}
+              <div>
+                <div className="flex items-start gap-xs">
+                  <input
+                    type="checkbox"
+                    id="agree"
+                    name="agree"
+                    checked={form.agree}
+                    onChange={handleChange}
+                    className="mt-0.5 peer w-4 h-4 cursor-pointer appearance-none rounded-sm border-2 border-outline-variant bg-surface-container-lowest checked:border-primary checked:bg-primary transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1"
+                  />
+                  <label htmlFor="agree" className="text-caption text-on-surface-variant leading-relaxed">
+                    I agree to the{' '}
+                    <Link href="/terms" className="text-primary hover:underline font-medium">Terms of Service</Link>
+                    {' '}and{' '}
+                    <Link href="/privacy" className="text-primary hover:underline font-medium">Privacy Policy</Link>
+                    . Medical disclaimer: This app does not replace professional medical advice.
+                  </label>
+                </div>
+                {errors.agree && (
+                  <p role="alert" className="text-caption text-error mt-xs">{errors.agree}</p>
+                )}
+              </div>
+
+              {/* Verification Readiness Hint */}
+              {!isFormComplete && (
+                <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center gap-2 text-[12px] text-amber-700 dark:text-amber-400">
+                  <span className="material-symbols-outlined text-[16px] shrink-0">info</span>
+                  <span>Please verify your Email Address with the OTP code to proceed.</span>
+                </div>
+              )}
+
+              {/* Submit Button */}
+              <Button
+                type="submit"
+                fullWidth
+                loading={loading}
+                disabled={!isFormComplete || loading}
+                size="lg"
+                rightIcon={
+                  !loading && (
+                    <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
+                  )
+                }
               >
-                medical_services
-              </span>
-              <span className="text-caption font-bold text-primary">PillSync</span>
+                Create Account
+              </Button>
             </div>
-            <p className="text-caption text-on-surface-variant text-center">
-              PillSync AI · Next.js · FastAPI · OpenCV · spaCy · PostgreSQL · Redis
-            </p>
-            <div className="flex gap-md text-caption text-on-surface-variant">
-              <Link href="/help"    className="hover:text-primary transition-colors">Support</Link>
-              <Link href="/privacy" className="hover:text-primary transition-colors">Privacy</Link>
-              <Link href="/terms"   className="hover:text-primary transition-colors">Terms</Link>
-            </div>
-          </div>
-          {/* Emergency disclaimer */}
-          <div className="mt-md p-sm rounded-md bg-error-container/30 border border-error/20 text-center">
-            <p className="text-caption text-error font-medium">
-              ⚠️ Medical Disclaimer: This app is a scheduling tool only. It does not replace professional medical advice.
-              In case of emergency, call{' '}
-              <a href="tel:911" className="font-bold underline">911</a>
-              {' '}(US) or{' '}
-              <a href="tel:108" className="font-bold underline">108</a>
-              {' '}(India) immediately.
-            </p>
-          </div>
+          </form>
         </div>
-      </footer>
-    </>
+
+        {/* Footer */}
+        <p className="text-center text-caption text-on-surface-variant mt-lg px-md">
+          By creating an account, you acknowledge this is a digital health tool and does not replace
+          medical advice from a licensed healthcare professional.
+        </p>
+      </div>
+    </main>
+  );
+}
+
+export default function RegisterPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen flex items-center justify-center text-on-surface-variant">Loading...</div>}>
+      <RegisterFormContent />
+    </Suspense>
   );
 }

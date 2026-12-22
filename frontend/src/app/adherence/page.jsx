@@ -126,8 +126,10 @@ function AdherencePageInner() {
           analyticsAPI.getSummary({ days: 30 }),
           analyticsAPI.getSummary({ days: 90 }),
           medicineAPI.list(),
-          patientAPI.getAdherenceHistory(),
-          analyticsAPI.getHeatmap({ weeks: 4 }),
+          patientAPI.getHistory(),
+          typeof analyticsAPI.getHeatmap === 'function'
+            ? analyticsAPI.getHeatmap({ weeks: 4 })
+            : Promise.resolve([]),
         ]);
 
         // ── Per-period adherence summaries ────────────────────────────
@@ -150,13 +152,16 @@ function AdherencePageInner() {
         });
 
         // ── Per-medicine adherence from dose history ──────────────────
-        const meds = medsRes.status === 'fulfilled' && Array.isArray(medsRes.value)
-          ? medsRes.value
-          : (medsRes.status === 'fulfilled' && medsRes.value?.items ? medsRes.value.items : []);
+        const rawMeds = medsRes.status === 'fulfilled'
+          ? (medsRes.value?.data || medsRes.value)
+          : [];
+        const meds = Array.isArray(rawMeds)
+          ? rawMeds
+          : (rawMeds?.items || []);
 
         // Compute real per-medicine adherence from history logs
         const histLogs = histRes.status === 'fulfilled'
-          ? (histRes.value?.logs || [])
+          ? (histRes.value?.logs || (Array.isArray(histRes.value) ? histRes.value : []))
           : [];
 
         // Build per-medicine taken/total map from history

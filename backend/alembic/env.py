@@ -1,4 +1,4 @@
-"""
+﻿"""
 PillSync Alembic Migration Environment.
 
 Configured for SQLAlchemy migrations against PostgreSQL database.
@@ -19,7 +19,7 @@ if config.config_file_name is not None:
 
 # --- Import all models so Alembic can detect them ---
 from app.core.database import Base
-from app.models import user, medicine, schedule, caregiver_patient  # noqa: F401
+import app.models  # noqa: F401
 
 target_metadata = Base.metadata
 
@@ -31,7 +31,7 @@ config.set_main_option("sqlalchemy.url", settings.POSTGRES_URL_SYNC)
 
 def run_migrations_offline() -> None:
     """
-    Run migrations in 'offline' mode — generates SQL scripts
+    Run migrations in 'offline' mode â€” generates SQL scripts
     without connecting to the database.
     """
     url = config.get_main_option("sqlalchemy.url")
@@ -77,3 +77,4 @@ if context.is_offline_mode():
     run_migrations_offline()
 else:
     run_migrations_online()
+
